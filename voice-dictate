@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PID_FILE="/tmp/voice-dictate.pid"
+AUDIO_FILE="/tmp/voice-dictate.wav"
+VENV_DIR="$HOME/.local/share/voice-dictation/venv"
+PYTHON_BIN="$VENV_DIR/bin/python"
+TRANSCRIBE_PY="$HOME/.local/share/voice-dictation/transcribe.py"
+
+notify() {
+  if command -v notify-send >/dev/null 2>&1; then
+    notify-send -a "Voice Dictation" -t 2000 "$1" "${2:-}" || true
+  fi
+}
+
+if [ -f "$PID_FILE" ]; then
+  PID=$(cat "$PID_FILE" 2>/dev/null || true)
+  if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+    kill -INT "$PID" 2>/dev/null || true
+    wait "$PID" 2>/dev/null || true
+  fi
+  rm -f "$PID_FILE"
+  notify "語音輸入" "辨識中..."
+
+  NVIDIA_LIBS=""
+  for d in "$VENV_DIR"/lib/python*/site-packages/nvidia/*/lib; do
+    if [ -d "$d" ]; then
+      NVIDIA_LIBS="${NVIDIA_LIBS}${d}:"
+    fi
+  done
+
+  RESULT=$(LD_LIBRARY_PATH="${NVIDIA_LIBS}${LD_LIBRARY_PATH:-}" "$PYTHON_BIN" "$TRANSCRIBE_PY" "$AUDIO_FILE" 2>/tmp/voice-dictate.log || true)
+  rm -f "$AUDIO_FILE"
+  if [ -n "$RESULT" ]; then
+    notify "語音輸入完成" "$RESULT"
+  else
+    notify "語音輸入" "未偵測到語音"
+  fi
+else
+  rm -f "$AUDIO_FILE"
+  if command -v pw-record >/dev/null 2>&1; then
+    pw-record --rate 16000 --channels 1 "$AUDIO_FILE" >/dev/null 2>&1 &
+  elif command -v arecord >/dev/null 2>&1; then
+    arecord -f S16_LE -r 16000 -c 1 "$AUDIO_FILE" >/dev/null 2>&1 &
+  else
+    notify "語音輸入錯誤" "找不到 pw-record 或 arecord"
+    exit 1
+  fi
+  echo $! > "$PID_FILE"
+  notify "語音輸入中..." "再按一次快捷鍵停止並辨識"
+fi
